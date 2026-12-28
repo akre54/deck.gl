@@ -57,11 +57,11 @@ new FillStyleExtension({});
 To use pre-bundled scripts:
 
 ```html
-<script src="https://unpkg.com/deck.gl@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/deck.gl@^10.0.0/dist.min.js"></script>
 <!-- or -->
-<script src="https://unpkg.com/@deck.gl/core@^9.0.0/dist.min.js"></script>
-<script src="https://unpkg.com/@deck.gl/layers@^9.0.0/dist.min.js"></script>
-<script src="https://unpkg.com/@deck.gl/extensions@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/core@^10.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/layers@^10.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/extensions@^10.0.0/dist.min.js"></script>
 ```
 
 ```js
@@ -130,7 +130,7 @@ The following properties are available if the `pattern` option is enabled.
 #### `fillPatternAtlas` (Texture2D | String) {#fillpatternatlas}
 
 Sprite image url or texture that packs all your patterns into one layout.
-You can create sprite images with tools such as [TexturePacker](https://www.codeandweb.com/texturepacker).
+You can create sprite images with tools such as [TexturePacker](https://www.codeandweb.com/texturepacker) or [SpriteSheet.dev](https://spritesheet.dev).
 Ignored when `proceduralPattern` is enabled.
 
 #### `fillPatternEnabled` (boolean) {#fillpatternenabled}

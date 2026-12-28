@@ -3,13 +3,14 @@
 // Copyright (c) vis.gl contributors
 
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import {beforeEach, expect, test} from 'vitest';
+import {beforeEach, expect, test, vi} from 'vitest';
 import {getWebGPUTestDevice} from '@luma.gl/core/test-utils';
-import {Deck, OrthographicView} from '@deck.gl/core';
-import {ScatterplotLayer} from '@deck.gl/layers';
+import {Deck, OrthographicView, type Layer} from '@deck.gl/core';
+import {ArcLayer, ScatterplotLayer} from '@deck.gl/layers';
 import {DataFilterExtension, BrushingExtension, ClipExtension} from '@deck.gl/extensions';
 import {luma, Texture, Buffer} from '@luma.gl/core';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
+import {Field, FixedSizeList, Float32, vectorFromArray} from 'apache-arrow';
 
 async function createFixture() {
   const container = document.createElement('div');
@@ -52,7 +53,7 @@ async function createFixture() {
   return {
     deck,
     errors,
-    async render(layer: ScatterplotLayer<any>) {
+    async render(layer: Layer<any>) {
       await new Promise<void>(resolve =>
         deck.setProps({layers: [layer], onAfterRender: () => resolve()})
       );
@@ -83,10 +84,6 @@ const baseProps = {
   getFillColor: [255, 0, 0] as [number, number, number],
   pickable: true
 };
-
-const hasWebGPUBrushing = new BrushingExtension()
-  .getShaders()
-  .plugins?.some((plugin: ShaderPlugin) => Boolean(plugin.module?.source));
 
 test.each(
   [false, true].flatMap(fp64 => ([1, 2, 3, 4] as const).map(filterSize => ({fp64, filterSize})))
@@ -192,12 +189,7 @@ test('DataFilterExtension#WebGPU categorical dimensions and mask word boundaries
 
 test.for([false, true])(
   'DataFilterExtension#WebGPU composes with Brushing and Clip (reverse=%s)',
-  async (reverse, context) => {
-    // This PR is independent of the Brushing WebGPU port. Run the integration
-    // regression when that implementation is present (including combined-branch validation).
-    if (!hasWebGPUBrushing) {
-      context.skip('Requires the Brushing ShaderPlugin port');
-    }
+  async reverse => {
     const fixture = await createFixture();
     try {
       const extensions = [
@@ -236,6 +228,95 @@ test.for([false, true])(
   }
 );
 
+test.each([
+  {name: 'range and category', extensions: [new DataFilterExtension({categorySize: 1})]},
+  {name: 'range and brushing', extensions: [new DataFilterExtension(), new BrushingExtension()]}
+])(
+  'DataFilterExtension#WebGPU fits ArcLayer in 8 vertex buffers ($name)',
+  async ({name, extensions}) => {
+    const fixture = await createFixture();
+    try {
+      const layer = new ArcLayer({
+        id: `arc-${name}`,
+        data: [
+          {y: -30, red: 255, value: 0.5, category: 'drop'},
+          {y: 0, red: 200, value: 0.5, category: 'keep'},
+          {y: 30, red: 255, value: 2, category: 'keep'}
+        ],
+        getSourcePosition: object => [-40, object.y],
+        getTargetPosition: object => [40, object.y],
+        getSourceColor: object => [object.red, 0, 0],
+        getTargetColor: object => [object.red, 0, 0],
+        getWidth: 10,
+        getHeight: 0,
+        getFilterValue: object => object.value,
+        getFilterCategory: object => object.category,
+        filterRange: [0, 1],
+        filterCategories: ['keep'],
+        getBrushingTarget: object => [0, object.y],
+        brushingTarget: 'custom',
+        brushingRadius: 10,
+        extensions
+      });
+      const red = await fixture.render(layer);
+      // The number that every WebGPU device supports
+      expect(layer.state.model!.bufferLayout.length).toBeLessThanOrEqual(8);
+      expect(red(64, 34)).toBe(0);
+      expect(red(64, 64)).toBe(200);
+      expect(red(64, 94)).toBe(0);
+    } finally {
+      await fixture.finalize();
+    }
+  }
+);
+
+test('DataFilterExtension#WebGPU composes with a custom layer shader plugin', async () => {
+  /** Halves the red channel to make the custom hook observable. */
+  const customColor: ShaderPlugin = {
+    name: 'customColor',
+    injections: {
+      'glsl:fs:DECKGL_FILTER_COLOR': 'color.r *= 0.5;',
+      'wgsl:fs:DECKGL_FILTER_COLOR': '(*color).r *= 0.5;'
+    }
+  };
+  /** Scatterplot fixture that contributes its own shader plugin. */
+  class CustomScatterplotLayer extends ScatterplotLayer {
+    /** Name used to identify this fixture in shader diagnostics. */
+    static layerName = 'CustomScatterplotLayer';
+
+    /** Adds the custom plugin alongside the extension plugins. */
+    getShaders() {
+      const shaders = super.getShaders();
+      return {...shaders, plugins: [...(shaders.plugins || []), customColor]};
+    }
+  }
+
+  const fixture = await createFixture();
+  try {
+    const layer = new CustomScatterplotLayer({
+      ...baseProps,
+      id: 'custom-filter',
+      data: {
+        length: 2,
+        attributes: {
+          getPosition: {value: new Float32Array([0, 0, 0, 30, 0, 0]), size: 3},
+          getFilterValue: new Float32Array([0, 1])
+        }
+      },
+      extensions: [new DataFilterExtension()],
+      filterRange: [0, 0]
+    });
+    const red = await fixture.render(layer);
+    expect(red(64)).toBeGreaterThanOrEqual(127);
+    expect(red(64)).toBeLessThanOrEqual(128);
+    expect(red(94)).toBe(0);
+    expect((await fixture.deck.pickObjectAsync({x: 64, y: 64}))?.index).toBe(0);
+    expect(await fixture.deck.pickObjectAsync({x: 94, y: 64})).toBeNull();
+  } finally {
+    await fixture.finalize();
+  }
+});
+
 test.each([true, false])(
   'DataFilterExtension#WebGPU primitive pipelines (instance=%s)',
   async clipByInstance => {
@@ -261,7 +342,7 @@ test.each([true, false])(
     manager.setProps({onError: error => errors.push(error)});
     const extensions = [
       new DataFilterExtension({filterSize: 4, categorySize: 4, fp64: true}),
-      ...(hasWebGPUBrushing ? [new BrushingExtension()] : []),
+      new BrushingExtension(),
       new ClipExtension()
     ];
     device.handle.pushErrorScope('validation');
@@ -381,4 +462,86 @@ test.each([true, false])(
 // These regressions also run in the WebGL browser project.
 beforeEach(async context => {
   if (!(await getWebGPUTestDevice())) context.skip();
+});
+
+test.each([true, false])(
+  'DataFilterExtension restores filter attributes when an Arrow Scatterplot re-enters row mode (with rows: %s)',
+  async withRows => {
+    const fixture = await createFixture();
+    try {
+      const extensions = [new DataFilterExtension({filterSize: 1})];
+      const layer = new ScatterplotLayer({
+        ...baseProps,
+        data: withRows ? [{value: 0.5}, {value: 2}] : [],
+        getPosition: vectorFromArray(
+          [
+            [0, 0],
+            [30, 0]
+          ],
+          new FixedSizeList(2, new Field('values', new Float32(), false))
+        ),
+        getFilterValue: (_object, {index}) => (index === 0 ? 0.5 : 2),
+        filterRange: [0, 1],
+        extensions
+      });
+      const unfiltered = layer.clone({extensions: []});
+      const restored = unfiltered.clone({extensions});
+      for (const current of [layer, unfiltered, restored]) {
+        await fixture.render(current);
+        await vi.waitFor(() => expect(current.isLoaded).toBe(true));
+        const red = await fixture.render(current);
+        expect(current.getNumInstances()).toBe(2);
+        expect(red(64)).toBe(255);
+        if (current === unfiltered) {
+          expect(current.getAttributeManager()).toBeNull();
+          expect(red(94)).toBe(255);
+        } else {
+          expect(current.getAttributeManager()?.attributes.filterValues).toBeDefined();
+          expect(red(94)).toBe(0);
+          expect((await fixture.deck.pickObjectAsync({x: 64, y: 64}))?.index).toBe(0);
+          expect(await fixture.deck.pickObjectAsync({x: 94, y: 64})).toBeNull();
+        }
+      }
+    } finally {
+      await fixture.finalize();
+    }
+  }
+);
+
+test('DataFilterExtension waits for promised rows before calling Scatterplot accessors', async () => {
+  const fixture = await createFixture();
+  try {
+    const rows = [
+      {radius: 10, value: 0.5},
+      {radius: 10, value: 2}
+    ];
+    let resolveRows!: (data: typeof rows) => void;
+    const data = new Promise<typeof rows>(resolve => {
+      resolveRows = resolve;
+    });
+    const layer = new ScatterplotLayer({
+      ...baseProps,
+      data,
+      getPosition: vectorFromArray(
+        [
+          [0, 0],
+          [30, 0]
+        ],
+        new FixedSizeList(2, new Field('values', new Float32(), false))
+      ),
+      getRadius: row => row.radius,
+      getFilterValue: row => row.value,
+      filterRange: [0, 1],
+      extensions: [new DataFilterExtension({filterSize: 1})]
+    });
+    await fixture.render(layer);
+    expect(layer.getNumInstances()).toBe(0);
+    resolveRows(rows);
+    await vi.waitFor(() => expect(layer.isLoaded).toBe(true));
+    const red = await fixture.render(layer);
+    expect(red(64)).toBe(255);
+    expect(red(94)).toBe(0);
+  } finally {
+    await fixture.finalize();
+  }
 });

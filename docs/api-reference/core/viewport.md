@@ -33,7 +33,7 @@ The `Viewport` class is normally not instantiated directly. The [`View`](./view.
 ## Constructor
 
 ```js
-new Viewport({width: 500, height: 500, viewMatrix, projectionMatrix, ...});
+new Viewport({width: 500, height: 500, viewMatrix, projectionMatrix, /* ... */});
 ```
 
 General Parameters
@@ -174,7 +174,7 @@ Returns:
 * `{near: {normal, distance}, far: {normal, distance}, left: {normal, distance}, right: {normal, distance}, top: {normal, distance}, bottom: {normal, distance}}`
 
 ```js
-import {Vector3} from '@math.gl/core';
+import {Vector3} from '@math.gl/core/matrix';
 
 // Culling tests must be done in common space
 const commonPosition = new Vector3(viewport.projectPosition(point));

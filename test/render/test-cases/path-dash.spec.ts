@@ -6,7 +6,8 @@ import {describe} from 'vitest';
 import {runRenderTestSuite} from '../render-test-suite';
 import type {TestCase} from '../deck-test-utils';
 
-import {MapView, OrthographicView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {MapView, OrbitView, OrthographicView, GlobeView} from '@deck.gl/core';
+import {TripsLayer} from '@deck.gl/geo-layers';
 import {PathLayer} from '@deck.gl/layers';
 import {PathStyleExtension, type DashUnits} from '@deck.gl/extensions';
 
@@ -190,9 +191,11 @@ function createDashUnitWidthCase(dashUnits: DashUnits, dashArray: [number, numbe
  * Renders a case as MapView (left) and GlobeView (right) in one image. Only valid at zoom <= 12,
  * where GlobeView still uses a GlobeViewport. The globe half lands a few pixels off the map half
  * (fp32 sin/cos in `project_globe_`), hence the looser threshold.
+ * Each view gets its own copy of the layers: a shared layer is prepared for the first view only.
  */
 function withGlobeSideBySide(testCase: TestCase): TestCase {
   const {viewState} = testCase;
+  const viewIds = ['map', 'globe'];
   return {
     ...testCase,
     name: `${testCase.name}-map-vs-globe`,
@@ -201,6 +204,10 @@ function withGlobeSideBySide(testCase: TestCase): TestCase {
       new GlobeView({resolution: 36, id: 'globe', x: '50%', width: '50%'})
     ],
     viewState: {map: viewState, globe: viewState},
+    layers: viewIds.flatMap(viewId =>
+      testCase.layers.map(layer => layer.clone({id: `${layer.id}-${viewId}`}))
+    ),
+    layerFilter: ({layer, viewport}) => layer.id.endsWith(`-${viewport.id}`),
     imageDiffOptions: {threshold: 0.985},
     goldenImage: testCase.goldenImage.replace(/\.png$/, '-map-vs-globe.png')
   };
@@ -293,6 +300,17 @@ const CLIPPED_COMPOSITION_PATHS = {
     [-122.4058975956, 37.7774721913, -127.6160055],
     [-122.4040545969, 37.7774721913, -127.6160055],
     [-122.3985675923, 37.7674874036, 905.1677366]
+  ]
+};
+
+const TRIPS_CLIPPED_PATHS = {
+  reverseTime: [
+    [61.452160935, -600, -18.261531631],
+    [-250, 0, 75]
+  ],
+  forwardTime: [
+    [61.452160935, -600, 18.261531631],
+    [-250, 0, -75]
   ]
 };
 
@@ -794,7 +812,8 @@ const testCases: TestCase[] = [
     // 4px dashes on a 29px stroke, with 5, 29 and 45px gaps, square then rounded.
     // Golden: square rows show the literal gaps. Each round cap adds half the stroke width, so the
     // rounded 5px row is one solid bar, the 29px row is touching dots and the 45px row has 16px
-    // gaps.
+    // gaps. Rows sit half a pixel off the grid so the edges of the odd-width stroke fall between
+    // pixel centers, where WebGL and WebGPU rasterize alike.
     name: 'path-dash-units-rounded-cap-overlap',
     views: new OrthographicView(),
     viewState: ORTHO_VIEW_STATE,
@@ -808,7 +827,7 @@ const testCases: TestCase[] = [
         {gapSize: 45, capRounded: false},
         {gapSize: 45, capRounded: true}
       ].map(({gapSize, capRounded}, index) => ({
-        data: [createStraightPath(1, getStripY(index, 6))],
+        data: [createStraightPath(1, getStripY(index, 6) + 0.5)],
         getWidth: 29,
         getDashArray: [4, gapSize],
         dashUnits: 'pixels',
@@ -1065,6 +1084,61 @@ const clippedCompositionTestCases: TestCase[] = [
         })
     ),
     goldenImage: './test/render/golden-images/path-dash-clipped-composition.png',
+    imageDiffOptions: {threshold: 0.998, includeAA: true}
+  },
+  {
+    // TripsLayer interpolates timestamps along each source segment. Enabling dashes must not
+    // stretch the active time range across only the portion left visible by camera clipping.
+    // Golden: the red and blue spans meet at the same cutoff near the center of the gray rows.
+    name: 'path-dash-trips-clipped-interpolation',
+    views: new OrbitView({near: 1e-6, far: 1000}),
+    viewState: {target: [0, 0, 0], zoom: 0, rotationX: 0, rotationOrbit: 0},
+    layers: [
+      // The gray rows show the complete parts of both segments that survive camera clipping.
+      new PathLayer({
+        id: 'path-dash-trips-clipped-interpolation-underlay',
+        data: Object.values(TRIPS_CLIPPED_PATHS),
+        coordinateSystem: 'cartesian',
+        getPath: path => path,
+        billboard: true,
+        antialiasing: true,
+        capRounded: true,
+        widthUnits: 'pixels',
+        getWidth: 18,
+        getColor: [80, 80, 80]
+      }),
+      ...(
+        [
+          ['reverseTime', [100, 0], 80.27, [200, 0, 0]],
+          ['forwardTime', [0, 100], 19.73, [0, 90, 200]]
+        ] as const
+      ).map(
+        ([pathName, timestamps, currentTime, color]) =>
+          new TripsLayer({
+            id: `path-dash-trips-clipped-interpolation-${pathName}`,
+            data: [
+              {
+                path: TRIPS_CLIPPED_PATHS[pathName],
+                timestamps
+              }
+            ],
+            getPath: trip => trip.path,
+            getTimestamps: trip => trip.timestamps,
+            coordinateSystem: 'cartesian',
+            billboard: true,
+            antialiasing: true,
+            capRounded: true,
+            widthUnits: 'pixels',
+            getWidth: 10,
+            getColor: color,
+            getDashArray: [1, 0],
+            currentTime,
+            fadeTrail: false,
+            extensions: [new PathStyleExtension({dash: true})]
+          })
+      )
+    ],
+    goldenImage: './test/render/golden-images/path-dash-trips-clipped-interpolation.png',
     imageDiffOptions: {threshold: 0.998, includeAA: true}
   }
 ];

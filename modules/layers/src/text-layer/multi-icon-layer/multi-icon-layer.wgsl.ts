@@ -19,12 +19,12 @@ struct TextUniforms {
   cutoffPixels: vec2<f32>,
   align: vec2<i32>,
   fontSize: f32,
-  flipY: f32
+  flipY: i32
 };
 
 struct SdfUniforms {
   gamma: f32,
-  enabled: f32,
+  enabled: i32,
   buffer: f32,
   outlineBuffer: f32,
   outlineColor: vec4<f32>
@@ -197,7 +197,7 @@ fn vertexMain(inp: Attributes) -> Varyings {
     pos = vec4<f32>(pos.x + clipOffset.x, pos.y + clipOffset.y, pos.z, pos.w);
   } else {
     var offsetCommon = vec3<f32>(project_pixel_size_vec2(pixelOffset), 0.0);
-    if (text.flipY > 0.5) {
+    if (text.flipY != 0) {
       offsetCommon.y = offsetCommon.y * -1.0;
     }
     let anchorPos = project_position_to_clipspace(inp.instancePositions, inp.instancePositions64Low, vec3<f32>(0.0));
@@ -213,7 +213,7 @@ fn vertexMain(inp: Attributes) -> Varyings {
   var xy = project_size_vec2(inp.instanceClipRect.xy) * project.scale;
   var wh = project_size_vec2(inp.instanceClipRect.zw) * project.scale;
 
-  if (text.flipY > 0.5) {
+  if (text.flipY != 0) {
     xy.y = -xy.y - wh.y;
   }
   if (text.align.x > 0 || text.align.y > 0) {
@@ -289,7 +289,7 @@ fn fragmentMain(inp: Varyings) -> @location(0) vec4<f32> {
   var alpha = texColor.a;
   var color = inp.vColor;
 
-  if (sdf.enabled > 0.5) {
+  if (sdf.enabled != 0) {
     let distance = alpha;
     alpha = smoothstep(sdf.buffer - sdf.gamma, sdf.buffer + sdf.gamma, distance);
 
@@ -303,11 +303,8 @@ fn fragmentMain(inp: Varyings) -> @location(0) vec4<f32> {
     color = texColor;
   }
 
-  var a = alpha * color.a * layer.opacity;
-  if (a < icon.alphaCutoff) {
-    discard;
-  }
-
+  // The whole glyph box is picked, including its transparent pixels. CollisionFilterExtension draws
+  // its map with this pass, so a hole in the box would hide or fade the label.
   if (picking.isActive > 0.5) {
     if (!picking_isColorValid(inp.pickingColor)) {
       discard;
@@ -315,7 +312,12 @@ fn fragmentMain(inp: Varyings) -> @location(0) vec4<f32> {
     var extensionColor = vec4<f32>(inp.pickingColor, 1.0);
     DECKGL_FILTER_COLOR(&extensionColor, fragmentGeometry);
     // Color filters may discard, but must not alter the picking payload.
-    return vec4<f32>(inp.pickingColor, 1.0);
+    return picking_getFragmentOutput(inp.pickingColor, inp.position);
+  }
+
+  var a = alpha * color.a * layer.opacity;
+  if (a < icon.alphaCutoff) {
+    discard;
   }
 
   ${

@@ -70,7 +70,7 @@ var offsetWidth = 1.0;
   (*pathPosition).y *= offsetWidth;
   *pathLength *= offsetWidth;
   #ifdef DASH_ENABLED
-    *pathBounds *= offsetWidth;
+    *dashSegment *= offsetWidth;
   #endif
 #endif
 #ifdef DASH_ENABLED
@@ -85,7 +85,7 @@ var offsetWidth = 1.0;
   pathStyle_dashArray = instanceDashArrays * (dashUnitPixels / dashWidthPixels);
   pathStyle_dashOffset = 0.0;
   pathStyle_dashPathLength = 0.0;
-  #ifdef HIGH_PRECISION_DASH
+  #ifdef DASH_MODE_PATH
     let offsetAndLength = instanceDashOffsets * project.scale / dashWidthPixels;
     pathStyle_dashPathLength = offsetAndLength.y;
     let period = max(pathStyle_dashArray.x + pathStyle_dashArray.y, 0.0001);
@@ -107,14 +107,14 @@ var<private> pathStyle_subPixelBlend: f32;
         'wgsl:fs:#main-start': /* wgsl */ `
 let gap = pathStyle_dashArray.y;
 let unitLength = max(pathStyle_dashArray.x + gap, 0.0001);
-var fitLength = varyings.vPathLength;
-#ifdef HIGH_PRECISION_DASH
+var fitLength = varyings.vDashSegment.y;
+#ifdef DASH_MODE_PATH
   fitLength = pathStyle_dashPathLength;
 #endif
 let justified = pathStyle.dashAlignMode != 0.0;
 let period = select(unitLength, pathStyle_fitPeriod(fitLength, unitLength), justified);
 let solid = min(pathStyle_dashArray.x, period);
-let along = varyings.vPathPosition.y + pathStyle_dashOffset + select(0.0, solid * 0.5, justified);
+let along = varyings.vDashSegment.x + pathStyle_dashOffset + select(0.0, solid * 0.5, justified);
 let phase = pathStyle_mod(along, period);
 let filterWidth = max(fwidth(along), 0.0001);
 let gapDistance = min(phase - solid, period - phase);
@@ -122,9 +122,26 @@ let transverse = varyings.vPathPosition.x;
 let endDistance = length(vec2<f32>(max(gapDistance, 0.0), transverse));
 let pathStyle_edgePixels = (1.0 - endDistance) / max(fwidth(endDistance), 1e-6);
 pathStyle_capCoverage = smoothedge(0.0, pathStyle_edgePixels);
+// Each segment restarts the pattern. Slide a footprint that reaches past a joint back inside
+// the segment so it does not read this pattern's gap there and draw seams. Capping the slide at
+// half a footprint keeps coverage continuous into join and cap fragments beyond the segment ends.
+// Justified dashes end every segment on a half dash, so they keep the centered footprint.
+var filterCenter = phase;
+#ifndef DASH_MODE_PATH
+  let segmentPosition = varyings.vDashSegment.x;
+  let segmentLength = varyings.vDashSegment.y;
+  if (!justified && segmentLength > filterWidth) {
+    let halfFilter = 0.5 * filterWidth;
+    filterCenter += clamp(
+      clamp(segmentPosition, halfFilter, segmentLength - halfFilter) - segmentPosition,
+      -halfFilter,
+      halfFilter
+    );
+  }
+#endif
 let rectangularCoverage = (
-  pathStyle_dashIntegral(phase + 0.5 * filterWidth, solid, period) -
-  pathStyle_dashIntegral(phase - 0.5 * filterWidth, solid, period)
+  pathStyle_dashIntegral(filterCenter + 0.5 * filterWidth, solid, period) -
+  pathStyle_dashIntegral(filterCenter - 0.5 * filterWidth, solid, period)
 ) / filterWidth;
 let capSpan = 2.0 * sqrt(max(1.0 - transverse * transverse, 0.0));
 pathStyle_dutyCycle = clamp((solid + min(period - solid, capSpan)) / period, 0.0, 1.0);
@@ -300,7 +317,7 @@ pathStyle_fillColor = varyings.vFillColor;
 pathStyle_lineAlpha = varyings.vLineColor.a;
 pathStyle_hasFill = varyings.vFillColor.a > 0.0;
 let period = pathStyle_dashArray.x + pathStyle_dashArray.y;
-if (period > 0.0 && textBackground.stroked > 0.5 && varyings.vLineWidth > 0.0) {
+if (period > 0.0 && textBackground.stroked != 0 && varyings.vLineWidth > 0.0) {
   let rounded = any(textBackground.borderRadius != vec4<f32>(0.0));
   var distance = rect(varyings.uv, varyings.dimensions);
   if (rounded) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {ArrowAccessor} from '@deck.gl/core';
 import {WebGPUScreenGridAggregator} from './webgpu-screen-grid-aggregator';
 
 import {
@@ -9,7 +10,6 @@ import {
   Color,
   GetPickingInfoParams,
   Layer,
-  type LayerExtension,
   project32,
   LayersList,
   PickingInfo,
@@ -24,27 +24,13 @@ import {BinOptions, binOptionsUniforms} from './bin-options-uniforms';
 import {defaultColorRange} from '../common/utils/color-utils';
 import {worldToPixels} from '@math.gl/geospatial/web-mercator';
 
-import {Buffer} from '@luma.gl/core';
-import {GPUConstant, getGPUVectorData} from '@luma.gl/graph/gpu-data';
-
-/** Borrowed positions have no low part. */
-const ZERO_POSITION_LOW = new GPUConstant({format: 'float32x3', value: new Float32Array(3)});
-
-/** Source brushing uses the borrowed position, but its shader declares a custom target input. */
-const ZERO_BRUSHING_TARGET = new GPUConstant({format: 'float32x2', value: new Float32Array(2)});
-
-/** Identify the built-in brushing extension without depending on the extensions package. */
-function isBrushingExtension(extension: LayerExtension): boolean {
-  return (extension.constructor as typeof LayerExtension).extensionName === 'BrushingExtension';
-}
-
 const defaultProps: DefaultProps<ScreenGridLayerProps> = {
   cellSizePixels: {type: 'number', value: 100, min: 1},
   cellMarginPixels: {type: 'number', value: 2, min: 0},
   colorRange: defaultColorRange,
   colorScaleType: 'linear',
-  getPosition: {type: 'accessor', value: (d: any) => d.position},
-  getWeight: {type: 'accessor', value: 1},
+  getPosition: {type: 'accessor', arrow: 'row', value: (d: any) => d.position},
+  getWeight: {type: 'accessor', arrow: 'row', value: 1},
 
   gpuAggregation: true,
   aggregation: 'SUM'
@@ -94,14 +80,14 @@ export type _ScreenGridLayerProps<DataT> = {
    *
    * @default d => d.position
    */
-  getPosition?: Accessor<DataT, Position>;
+  getPosition?: ArrowAccessor<DataT, Position>;
 
   /**
    * The weight of each object.
    *
    * @default 1
    */
-  getWeight?: Accessor<DataT, number>;
+  getWeight?: ArrowAccessor<DataT, number>;
 
   /**
    * Perform aggregation is performed on GPU.
@@ -179,88 +165,12 @@ export default class ScreenGridLayer<
       : 'cpu';
   }
 
-  /** Clip and source brushing can read borrowed positions directly. */
-  protected override supportsGPUColumnExtensions(): boolean {
-    const {positions, weights, aggregator, extensions} = this.props;
-    const {brushingTarget} = this.props as ScreenGridLayerProps & {brushingTarget?: string};
-    return (
-      !aggregator &&
-      this.state.aggregatorType === 'webgpu' &&
-      positions?.format === 'float32x3' &&
-      weights?.[0]?.format === 'float32' &&
-      extensions.every(
-        extension =>
-          (extension.constructor as typeof LayerExtension).extensionName === 'ClipExtension' ||
-          (isBrushingExtension(extension) && brushingTarget === 'source')
-      ) &&
-      [positions, weights[0]].every(vector => getGPUVectorData(vector).buffer.usage & Buffer.VERTEX)
-    );
-  }
-
   createAggregator(type: string): WebGLAggregator | CPUAggregator | WebGPUScreenGridAggregator {
     if (type === 'webgpu')
-      return new WebGPUScreenGridAggregator(this.context.device, {
-        shaders: this.getAggregationShaders(),
-        requestRedraw: () => this.getCurrentLayer()?.setNeedsRedraw(),
-        bindAttributes: model => {
-          const layer = this.getCurrentLayer()! as this;
-          const {positions, weights, extensions} = layer.props;
-          if (positions) {
-            const counts = weights![0];
-            const brushing = extensions.some(isBrushingExtension);
-            model.setGPUAttributes(
-              {
-                positions,
-                positions64Low: ZERO_POSITION_LOW,
-                counts,
-                ...(brushing ? {brushingTargets: ZERO_BRUSHING_TARGET} : {})
-              },
-              [
-                {
-                  name: 'positions',
-                  stepMode: 'instance',
-                  byteStride: getGPUVectorData(positions).byteStride,
-                  attributes: [{attribute: 'positions', format: 'float32x3', byteOffset: 0}]
-                },
-                {
-                  name: 'positions64Low',
-                  stepMode: 'instance',
-                  byteStride: 12,
-                  attributes: [{attribute: 'positions64Low', format: 'float32x3', byteOffset: 0}]
-                },
-                {
-                  name: 'counts',
-                  stepMode: 'instance',
-                  byteStride: getGPUVectorData(counts).byteStride,
-                  attributes: [{attribute: 'counts', format: 'float32', byteOffset: 0}]
-                },
-                ...(brushing
-                  ? [
-                      {
-                        name: 'brushingTargets',
-                        stepMode: 'instance' as const,
-                        byteStride: 8,
-                        attributes: [
-                          {
-                            attribute: 'brushingTargets',
-                            format: 'float32x2' as const,
-                            byteOffset: 0
-                          }
-                        ]
-                      }
-                    ]
-                  : [])
-              ]
-            );
-            return;
-          }
-          const manager = layer.getAttributeManager()!;
-          model.setGPUAttributes(
-            manager.getGPUVectors(),
-            manager.getBufferLayouts().map(layout => ({...layout, stepMode: 'instance' as const}))
-          );
-        }
-      });
+      return new WebGPUScreenGridAggregator(
+        this.context.device,
+        this.getComputeAggregatorOptions()
+      );
     if (type === 'cpu' || !WebGLAggregator.isSupported(this.context.device)) {
       return new CPUAggregator({
         dimensions: 2,
@@ -374,7 +284,7 @@ export default class ScreenGridLayer<
     return aggregatorChanged;
   }
 
-  protected override updateAttributes(changedAttributes) {
+  protected override selectAggregatorForAttributes(changedAttributes) {
     if (
       this.state.aggregatorType === 'webgpu' &&
       !WebGPUScreenGridAggregator.supportsAttributes(
@@ -399,7 +309,6 @@ export default class ScreenGridLayer<
         binOptions: {cellSizePixels}
       });
     }
-    super.updateAttributes(changedAttributes);
   }
 
   onAttributeChange(id: string) {
@@ -420,7 +329,12 @@ export default class ScreenGridLayer<
 
   renderLayers(): LayersList | Layer | null {
     const {aggregator} = this.state;
-    if (aggregator.isLoaded === false) return null;
+    const isPending = aggregator.isLoaded === false;
+    if (isPending && !aggregator.isDrawable) {
+      // `preDraw()` can fill resized outputs before the cells draw, so keep existing cells
+      const canFillOutput = aggregator.isDrawable === false;
+      if (!canFillOutput || !this.getSubLayers().length) return null;
+    }
     const CellLayerClass = this.getSubLayerClass('cells', ScreenGridCellLayer);
     const binAttribute = aggregator.getBins();
     const weightAttribute = aggregator.getResult(0);
@@ -431,6 +345,8 @@ export default class ScreenGridLayer<
         id: 'cell-layer'
       }),
       {
+        // `getBin()` has no result for a cell yet
+        ...(isPending ? {pickable: false} : {}),
         numInstances: aggregator.binCount,
         normalizedColorRange:
           this.usesNormalizedColors() && this.props.colorRange !== defaultColorRange,
@@ -451,7 +367,8 @@ export default class ScreenGridLayer<
           depthWriteEnabled: false,
           ...this.props.parameters
         },
-        // Evaluate domain at draw() time
+        // Evaluate at draw() time, after `preDraw()`
+        isDrawable: () => aggregator.isDrawable !== false,
         colorDomain: () => this.props.colorDomain || aggregator.getResultDomain(0),
         // Extensions are already handled by the GPUAggregator, do not pass it down
         extensions: []

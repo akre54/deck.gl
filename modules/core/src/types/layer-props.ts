@@ -6,7 +6,7 @@ import type {DataType, RecordBatch, Table, Vector} from 'apache-arrow';
 import type {CoordinateSystem} from '../lib/constants';
 import type Layer from '../lib/layer';
 import type LayerExtension from '../lib/layer-extension';
-import type {GPUVector} from '@luma.gl/graph/gpu-data';
+import type {GPUVector} from '@luma.gl/graph/api';
 import type {BinaryAttribute} from '../lib/attribute/attribute';
 import type {ConstructorOf, NumericArray, TypedArray} from './types';
 import type {PickingInfo} from '../lib/picking/pick-info';
@@ -16,7 +16,7 @@ import type {Texture, TextureProps} from '@luma.gl/core';
 import type {Buffer, Parameters} from '@luma.gl/core';
 import type {Loader} from '@loaders.gl/core/loader-utils';
 import type {LightingModuleSettings} from '../shaderlib/index';
-import type {Matrix4Like} from '@math.gl/core';
+import type {Matrix4Like} from '@math.gl/core/matrix';
 import type {Expression} from '@math.gl/sql/expressions';
 import type {SQLParameters, SQLParameterOptions, SQLQuery} from '@math.gl/sql/parser';
 import type {ArrowTableFunction} from '@math.gl/sql/arrow';
@@ -77,13 +77,16 @@ export type AccessorFunction<In, Out> = (
 /** Either a uniform value for all objects, or a function that returns a value for each object. */
 export type Accessor<In, Out> = Out | AccessorFunction<In, Out>;
 
-/** A constant, row callback, Arrow column, or SQL expression on opted-in accessors.
- * GPUVector inputs are only supported by separate column props.
- */
-export type ArrowAccessor<In, Out, ArrowType extends DataType = DataType> =
-  | Accessor<In, Out>
+/** A row callback, Arrow column, or SQL expression on an opted-in accessor. */
+export type ArrowAccessorFunction<In, Out, ArrowType extends DataType = DataType> =
+  | AccessorFunction<In, Out>
   | Vector<ArrowType>
   | {readonly sql: string};
+
+/** A constant or a row, Arrow, or SQL accessor. Direct GPU vectors use separate column props. */
+export type ArrowAccessor<In, Out, ArrowType extends DataType = DataType> =
+  | Out
+  | ArrowAccessorFunction<In, Out, ArrowType>;
 
 /** A position in the format of `[lng, lat, alt?]` or `[x, y, z?]` depending on the coordinate system.
  * See https://deck.gl/docs/developer-guide/coordinate-systems#positions
@@ -219,6 +222,12 @@ export type LayerProps = {
    */
   visible?: boolean;
   /**
+   * Whether the layer can cast shadows when a shadow effect is active. Default true.
+   * When set on a composite layer, sublayers created with getSubLayerProps inherit it unless
+   * they override it.
+   */
+  shadowEnabled?: boolean;
+  /**
    * If the layer can be picked on pointer events. Default false.
    * Set to '3d' to enable depth picking for 3D coordinates.
    */
@@ -255,7 +264,8 @@ export type LayerProps = {
    */
   colorFormat?: 'RGBA' | 'RGB';
   /**
-   * Override the GPU parameters used to draw this layer.
+   * Override the GPU parameters used to draw this layer. These take precedence over the
+   * parameters of `Deck`, the view and the layer's models.
    * See the luma.gl [GPU Parameters](https://luma.gl/docs/api-reference/core/parameters) documentation for supported parameters and values.
    */
   parameters?: Parameters;
@@ -276,8 +286,13 @@ export type LayerProps = {
    */
   loadOptions?: any;
   /**
-   * Callback returning [factor, units] for triangle depth offset.
-   * Uses polygon offset on WebGL and depth bias on WebGPU (with units rounded to an integer).
+   * Apply a layer-index depth bias to models that leave depth bias unset. Default true.
+   */
+  autoDepthBias?: boolean;
+  /**
+   * @deprecated Use `autoDepthBias: false` to opt out or set explicit depth bias in `parameters`.
+   * Callback returning [factor, units] for the layer's depth-bias fallback.
+   * Units are rounded to an integer.
    */
   getPolygonOffset?: ((params: {layerIndex: number}) => [number, number]) | null;
 

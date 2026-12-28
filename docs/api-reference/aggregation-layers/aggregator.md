@@ -48,7 +48,7 @@ Set runtime properties of the aggregation.
 ```ts
 aggregator.setProps({
   pointCount: 10000,
-  attributes: {...},
+  attributes: {/* ... */},
   operations: ['SUM', 'MEAN'],
   binOptions: {groupSize: 5}
 });
@@ -211,6 +211,23 @@ exposes their typed GPU columns. Allocate outputs in `update()` before sublayers
 and encode GPU work in `preDraw()` before those sublayers draw. Notify `onUpdate` when a
 channel's output changes, following the existing aggregator lifecycle.
 
+### GPU column extensions {#gpu-column-extensions}
+
+The built-in compute aggregators for ScreenGridLayer, GridLayer, HexagonLayer, and
+ContourLayer can apply ClipExtension, BrushingExtension, and numeric DataFilterExtension
+to borrowed GPU columns. Use single-chunk `float32x3` positions and scalar `float32`
+weights. Both buffers need `VERTEX` usage in addition to the normal compute requirements.
+
+- ClipExtension and `brushingTarget: 'source'` use the position column.
+- For `brushingTarget: 'custom'`, set `extensionAttributes.brushingTargets` to a
+  `float32x2` GPUVector.
+- For numeric DataFilterExtension, set `extensionAttributes.filterValues` to a
+  float32 GPUVector whose component count matches `filterSize`. Category filtering,
+  `fp64`, and item counting require accessor inputs.
+
+Extension columns must have one row per position in the same order and one concrete
+buffer with `VERTEX` usage. The layer borrows these buffers.
+
 ### GPU column results
 
 `getBins()` and `getResult(channel)` may return either the existing `BinaryAttribute` or a
@@ -235,6 +252,10 @@ results asynchronously and return the copy from `getResultValues(channel)`. Set 
 to false while the copy is pending, then call `onUpdate` when it is ready. Rendering
 continues to use the GPU buffers returned by `getResult()`.
 
+`ScreenGridLayer` aggregates again each time the view moves. Set the optional `isDrawable` to
+true when the GPU buffers and a domain are available while `isLoaded` is false. The layer then
+continues to draw its cells, and `getResultDomain()` can return the last known domain.
+
 ### Comparing GPU and CPU aggregation with the same inputs
 
 [`ReadbackAggregator`](./cpu-aggregator.md#readbackaggregator) aggregates GPU column inputs
@@ -250,7 +271,7 @@ Both branches use the same WebGPU device; WebGL does not accept these borrowed c
 import {GridLayer, ReadbackAggregator} from '@deck.gl/aggregation-layers';
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {luma} from '@luma.gl/core';
-import {webgpuAdapter} from '@luma.gl/webgpu';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 
 const device = await luma.createDevice({adapters: [webgpuAdapter], type: 'webgpu'});
 // Create positionVector and weight vectors on this same device.

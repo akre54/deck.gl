@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {LayerDrawOptions} from '@deck.gl/core';
+import {JSONLoader} from '@loaders.gl/core';
 import type {FixedSizeList, Float, Int} from 'apache-arrow';
 
 import {
@@ -29,12 +31,14 @@ import vs from './icon-layer-vertex.glsl';
 import fs from './icon-layer-fragment.glsl';
 import {getShaderWGSL} from './icon-layer.wgsl';
 import IconManager from './icon-manager';
-import type {GPUVector} from '@luma.gl/graph/gpu-data';
+import type {GPUVector} from '@luma.gl/graph/api';
 
 import type {
   LayerProps,
   LayerDataSource,
+  TextureSource,
   ArrowAccessor,
+  ArrowAccessorFunction,
   AccessorFunction,
   Position,
   Color,
@@ -58,8 +62,8 @@ type _IconLayerProps<DataT> = {
   angles?: GPUVector | null;
   /** @experimental GPU-resident column. */
   pixelOffsets?: GPUVector | null;
-  /** A prepacked image that contains all icons. */
-  iconAtlas?: string | Texture;
+  /** URL or image source (including a canvas) for a prepacked icon atlas. */
+  iconAtlas?: string | TextureSource;
   /** Icon names mapped to icon definitions, or a URL to load such mapping from a JSON file. */
   iconMapping?: string | IconMapping;
 
@@ -102,7 +106,7 @@ type _IconLayerProps<DataT> = {
    * Should return the icon id if using pre-packed icons (`iconAtlas` + `iconMapping`).
    * Return an object that defines the icon if using auto-packing.
    */
-  getIcon?: AccessorFunction<DataT, string> | AccessorFunction<DataT, UnpackedIcon>;
+  getIcon?: ArrowAccessorFunction<DataT, string | UnpackedIcon>;
   /** Icon color accessor.
    * Accepts a constant, row callback, or numeric Arrow column.
    * @default [0, 0, 0, 255]
@@ -220,7 +224,7 @@ const defaultProps: DefaultProps<IconLayerProps> = {
     constantTypes: ['array'],
     value: (x: any) => x.position
   },
-  getIcon: {type: 'accessor', value: (x: any) => x.icon},
+  getIcon: {type: 'accessor', arrow: 'row', value: (x: any) => x.icon},
   getColor: {type: 'accessor', arrow: true, value: DEFAULT_COLOR},
   getSize: {type: 'accessor', arrow: true, value: 1},
   getAngle: {type: 'accessor', arrow: true, value: 0},
@@ -246,6 +250,11 @@ export default class IconLayer<DataT = any, ExtraPropsT extends {} = {}> extends
     iconDefinitionsDirty?: boolean;
     iconManager: IconManager;
   };
+
+  /** Loads atlas metadata as a JSON object independently of the data loaders. */
+  override _getLoadersForProp(propName: string) {
+    return propName === 'iconMapping' ? [JSONLoader] : super._getLoadersForProp(propName);
+  }
 
   getShaders() {
     const useRowIndexes = Boolean((this.props.data as any)?.attributes?.rowIndexes);
@@ -362,7 +371,8 @@ export default class IconLayer<DataT = any, ExtraPropsT extends {} = {}> extends
     iconManager.setProps({
       loadOptions: props.loadOptions,
       autoPacking: !prePacked,
-      iconAtlas,
+      // The image prop transform resolves pixel sources before updateState.
+      iconAtlas: iconAtlas as Texture | null,
       iconMapping: prePacked ? (iconMapping as IconMapping) : null,
       textureParameters
     });
@@ -442,7 +452,9 @@ export default class IconLayer<DataT = any, ExtraPropsT extends {} = {}> extends
     }
     type IconAccessor = AccessorFunction<DataT, string | UnpackedIcon>;
     const getDefinition = (row: DataT, info: Parameters<IconAccessor>[1]) =>
-      this.getInstanceIconDef(props.getIcon(row, info));
+      this.getInstanceIconDef(
+        (props.getIcon as AccessorFunction<DataT, string | UnpackedIcon>)(row, info)
+      );
     const accessors = {
       iconOffset: (row: DataT, info: Parameters<IconAccessor>[1]) =>
         getDefinition(row, info).slice(0, 2),
@@ -515,12 +527,12 @@ export default class IconLayer<DataT = any, ExtraPropsT extends {} = {}> extends
     this.state.iconManager.finalize();
   }
 
-  draw({uniforms}): void {
-    this._drawModel(this.state.arrowModel ?? this.state.model!);
+  draw(opts): void {
+    this._drawModel(this.state.arrowModel ?? this.state.model!, opts);
   }
 
   /** Draw one icon model with the current atlas and layer props. */
-  protected _drawModel(model: ArrowModel): void {
+  protected _drawModel(model: ArrowModel, opts?: LayerDrawOptions): void {
     const {sizeScale, sizeBasis, sizeMinPixels, sizeMaxPixels, sizeUnits, billboard, alphaCutoff} =
       this.props;
     const {iconManager} = this.state;
@@ -540,15 +552,17 @@ export default class IconLayer<DataT = any, ExtraPropsT extends {} = {}> extends
       };
 
       model.shaderInputs.setProps({icon: iconProps});
+      const drawOptions = opts && this.getModelDrawOptions(model, opts);
       if (this.state.columns) {
-        this.state.columns.draw(model, this.context.renderPass, offset => {
-          model.setInstanceCount(
-            Math.min(model.instanceCount, Math.max(0, this.getNumInstances() - offset))
-          );
-          model.shaderInputs.setProps({icon: {rowIndexOffset: offset}});
-        });
+        this.state.columns.draw(
+          model,
+          this.context.renderPass,
+          offset => model.shaderInputs.setProps({icon: {rowIndexOffset: offset}}),
+          drawOptions,
+          this.getNumInstances()
+        );
       } else {
-        model.draw(this.context.renderPass);
+        model.draw(this.context.renderPass, drawOptions);
       }
     }
   }

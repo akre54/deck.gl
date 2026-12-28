@@ -60,11 +60,11 @@ type BartSegment = {
   outbound: number;
   from: {
     name: string;
-    coordinate: [longitude: number, latitude: number];
+    coordinates: [longitude: number, latitude: number];
   };
   to: {
     name: string;
-    coordinate: [longitude: number, latitude: number];
+    coordinates: [longitude: number, latitude: number];
   };
 };
 
@@ -97,7 +97,7 @@ new Deck({
 ```tsx
 import React from 'react';
 import {DeckGL} from '@deck.gl/react';
-import {ArcLayer} from '@deck.gl/layers';
+import {ArcLayer} from '@deck.gl/react/layers';
 import type {PickingInfo} from '@deck.gl/core';
 
 type BartSegment = {
@@ -105,36 +105,39 @@ type BartSegment = {
   outbound: number;
   from: {
     name: string;
-    coordinate: [longitude: number, latitude: number];
+    coordinates: [longitude: number, latitude: number];
   };
   to: {
     name: string;
-    coordinate: [longitude: number, latitude: number];
+    coordinates: [longitude: number, latitude: number];
   };
 };
 
 function App() {
-  const layer = new ArcLayer<BartSegment>({
-    id: 'ArcLayer',
-    data: 'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/bart-segments.json',
-    getSourcePosition: (d: BartSegment) => d.from.coordinates,
-    getTargetPosition: (d: BartSegment) => d.to.coordinates,
-    getSourceColor: (d: BartSegment) => [Math.sqrt(d.inbound), 140, 0],
-    getTargetColor: (d: BartSegment) => [Math.sqrt(d.outbound), 140, 0],
-    getWidth: 12,
-    pickable: true
-  });
-
-  return <DeckGL
-    initialViewState={{
-      longitude: -122.4,
-      latitude: 37.74,
-      zoom: 11
-    }}
-    controller
-    getTooltip={({object}: PickingInfo<BartSegment>) => object && `${object.from.name} to ${object.to.name}`}
-    layers={[layer]}
-  />;
+  return (
+    <DeckGL
+      initialViewState={{
+        longitude: -122.4,
+        latitude: 37.74,
+        zoom: 11
+      }}
+      controller
+      getTooltip={({object}: PickingInfo<BartSegment>) =>
+        object && `${object.from.name} to ${object.to.name}`
+      }
+    >
+      <ArcLayer<BartSegment>
+        id="ArcLayer"
+        data="https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/bart-segments.json"
+        getSourcePosition={(d: BartSegment) => d.from.coordinates}
+        getTargetPosition={(d: BartSegment) => d.to.coordinates}
+        getSourceColor={(d: BartSegment) => [Math.sqrt(d.inbound), 140, 0]}
+        getTargetColor={(d: BartSegment) => [Math.sqrt(d.outbound), 140, 0]}
+        getWidth={12}
+        pickable
+      />
+    </DeckGL>
+  );
 }
 ```
 
@@ -184,10 +187,10 @@ new ArcLayer<DataT>(...props: ArcLayerProps<DataT>[]);
 To use pre-bundled scripts:
 
 ```html
-<script src="https://unpkg.com/deck.gl@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/deck.gl@^10.0.0/dist.min.js"></script>
 <!-- or -->
-<script src="https://unpkg.com/@deck.gl/core@^9.0.0/dist.min.js"></script>
-<script src="https://unpkg.com/@deck.gl/layers@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/core@^10.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/layers@^10.0.0/dist.min.js"></script>
 ```
 
 ```js
@@ -199,6 +202,11 @@ new deck.ArcLayer({});
 Inherits from all [Base Layer](../core/layer.md) properties.
 
 ### Render Options
+
+#### `heightMode` ('relative' | 'absolute', optional) {#heightmode}
+
+Default: `'relative'`. In relative mode, `getHeight` scales the arc height with endpoint separation.
+In absolute mode, `getHeight` sets the midpoint rise above the linearly interpolated endpoint elevations before tilt, in meters for geographic coordinates or coordinate units for Cartesian data. Negative values bend the arc downward.
 
 #### `greatCircle` (boolean, optional) {#greatcircle}
 
@@ -308,7 +316,7 @@ An Arrow vector supplies one value per object. See [scalar columns](../../develo
 
 * Default: `1`
 
-Multiplier of layer height. `0` will make the layer flat.
+Height multiplier in relative mode, or signed midpoint rise in absolute mode.
 
 An Arrow vector supplies one value per object. See [scalar columns](../../developer-guide/using-with-arrow.md#scalars) for requirements.
 
@@ -334,8 +342,8 @@ An Arrow vector supplies one value per object. See [scalar columns](../../develo
 
 GPUVector props let applications supply caller-owned GPU buffers to the rendering path. This is particularly useful when applications compute rendering attributes on the GPU.
 
-- `sourcePositions` – `float32x3` – Source positions in XYZ order.
-- `targetPositions` – `float32x3` – Target positions in XYZ order.
+- `sourcePositions` – `float32x2` or `float32x3` – XY or XYZ positions. Packed XY positions have zero elevation.
+- `targetPositions` – `float32x2` or `float32x3` – XY or XYZ positions. Packed XY positions have zero elevation.
 - `sourceColors` – `unorm8x4` – Packed RGBA colors at source positions.
 - `targetColors` – `unorm8x4` – Packed RGBA colors at target positions.
 - `widths` – `float32`

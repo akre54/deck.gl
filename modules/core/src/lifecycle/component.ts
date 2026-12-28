@@ -4,6 +4,7 @@
 
 import {
   ACCESSOR_QUERIES_SYMBOL,
+  ROW_ACCESSOR_COLUMNS_SYMBOL,
   COMPONENT_SYMBOL,
   PROP_TYPES_SYMBOL,
   ASYNC_ORIGINAL_SYMBOL,
@@ -20,6 +21,7 @@ export type StatefulComponentProps<PropsT extends {}> = PropsT & {
   id: string;
   [COMPONENT_SYMBOL]: Component<PropsT>;
   [ACCESSOR_QUERIES_SYMBOL]?: Record<string, {sql: string; column?: Vector}>;
+  [ROW_ACCESSOR_COLUMNS_SYMBOL]?: Record<string, Vector>;
   [PROP_TYPES_SYMBOL]: Record<string, PropType>;
   [ASYNC_DEFAULTS_SYMBOL]: Partial<PropsT>;
   [ASYNC_ORIGINAL_SYMBOL]: Partial<PropsT>;
@@ -31,13 +33,16 @@ export default class Component<PropsT extends {} = {}> {
   static defaultProps: Readonly<{}> = {};
 
   id: string;
+  /** Effective values read by lifecycle consumers. */
   props: StatefulComponentProps<PropsT>;
+  /** @internal Caller props retained for cloning and clearing resolved overrides. */
+  readonly _originalProps: StatefulComponentProps<PropsT>;
   count: number;
 
   constructor(...propObjects: Partial<PropsT>[]) {
     // Merge supplied props with default props and freeze them.
     /* eslint-disable prefer-spread */
-    this.props = createProps<PropsT>(this, propObjects);
+    this.props = this._originalProps = createProps<PropsT>(this, propObjects);
     /* eslint-enable prefer-spread */
 
     this.id = this.props.id; // The layer's id, used for matching with layers from last render cycle
@@ -46,7 +51,7 @@ export default class Component<PropsT extends {} = {}> {
 
   // clone this layer with modified props
   clone(newProps: Partial<PropsT>) {
-    const {props} = this;
+    const props = this._originalProps;
 
     // Async props cannot be copied with Object.assign, copy them separately
     const asyncProps: Partial<PropsT> = {};
@@ -67,6 +72,11 @@ export default class Component<PropsT extends {} = {}> {
 
     // Some custom layer implementation may not support multiple arguments in the constructor
     // @ts-ignore
-    return new this.constructor({...props, ...asyncProps, ...newProps});
+    return new this.constructor({
+      ...props,
+      ...props[ROW_ACCESSOR_COLUMNS_SYMBOL],
+      ...asyncProps,
+      ...newProps
+    });
   }
 }

@@ -3,14 +3,16 @@
 // Copyright (c) vis.gl contributors
 
 import {afterAll, beforeAll, expect, test, vi} from 'vitest';
-import {GPUDataEvaluator} from '@luma.gl/graph/gpu-simple-graph';
+import {GPUDataEvaluator} from '@luma.gl/graph/gpgpu';
+import {GPUVector} from '@luma.gl/graph/api';
 import {ScatterplotLayer} from '@deck.gl/layers';
 import {device, testLayer, testLayerAsync} from '@deck.gl/test-utils/vitest';
 import {ArrowConverter} from '@deck.gl/core/arrow';
+import {sqlParser} from '@deck.gl/core/sql';
 import {Texture} from '@luma.gl/core';
 import {GPUVectorModel} from '@luma.gl/engine';
 import {getWebGPUTestDevice} from '@luma.gl/core/test-utils';
-import {Field, FixedSizeList, Float32, Uint8, vectorFromArray} from 'apache-arrow';
+import {Field, FixedSizeList, Float32, Table, Uint8, vectorFromArray} from 'apache-arrow';
 
 const bufferPoolSize = GPUDataEvaluator.bufferPoolSize;
 beforeAll(() => {
@@ -255,35 +257,83 @@ for (const backend of ['webgl', 'webgpu'] as const) {
   });
 }
 
-test('Scatterplot rejects extensions when entering or updating Arrow mode', async () => {
+test('Scatterplot switches between Arrow columns and row attributes with extensions', async () => {
   const {LayerExtension} = await import('@deck.gl/core');
-  const errors: Error[] = [];
+  const data = [{}, {}];
+  const arrowPositions = positions([
+    [0, 0],
+    [1, 1]
+  ]);
+  const extensions = [new LayerExtension()];
   await testLayerAsync({
     Layer: ScatterplotLayer,
     draw: false,
     testCases: [
-      {props: {data: [{}, {}], getPosition: () => [0, 0]}},
       {
-        updateProps: {
-          getPosition: positions([
-            [0, 0],
-            [1, 1]
-          ]),
-          extensions: [new LayerExtension()]
-        },
-        onAfterUpdate: () => expect(errors.at(-1)?.message).toContain('do not support extensions')
+        props: {data, getPosition: arrowPositions, extensions},
+        onAfterUpdate: ({layer}) => {
+          expect(layer.state.columns).toBeUndefined();
+          expect(layer.getAttributeManager()).toBeTruthy();
+          expect(typeof layer.props.getPosition).toBe('function');
+        }
       },
-      {updateProps: {extensions: []}},
       {
-        updateProps: {extensions: [new LayerExtension()]},
-        onAfterUpdate: () => expect(errors.at(-1)?.message).toContain('do not support extensions')
+        updateProps: {extensions: []},
+        onAfterUpdate: ({layer}) => {
+          expect(layer.state.columns).toBeDefined();
+          expect(layer.getAttributeManager()).toBeNull();
+        }
+      },
+      {
+        updateProps: {extensions},
+        onAfterUpdate: ({layer}) => {
+          expect(layer.state.columns).toBeUndefined();
+          expect(layer.getAttributeManager()).toBeTruthy();
+        }
       }
-    ],
-    onError: error => {
-      errors.push(error);
-    }
+    ]
   });
-  expect(errors).toHaveLength(2);
+});
+
+test('Scatterplot still rejects direct GPUVector columns with extensions', async () => {
+  const {LayerExtension} = await import('@deck.gl/core');
+  const buffer = device.createBuffer({data: new Float32Array([2, 4])});
+  const radii = new GPUVector({
+    type: 'buffer',
+    name: 'radii',
+    buffer,
+    format: 'float32',
+    length: 2,
+    ownsBuffer: false
+  });
+  const errors: Error[] = [];
+  try {
+    await testLayerAsync({
+      Layer: ScatterplotLayer,
+      draw: false,
+      testCases: [
+        {
+          props: {
+            data: [{}, {}],
+            getPosition: [0, 0],
+            radii,
+            extensions: [new LayerExtension()]
+          }
+        }
+      ],
+      onError: error => {
+        errors.push(error);
+      }
+    });
+    expect(errors.length).toBeGreaterThan(0);
+    for (const error of errors) {
+      expect(error.message).toContain('Scatterplot Arrow columns do not support extensions');
+    }
+    expect(buffer.destroyed).toBe(false);
+  } finally {
+    radii.destroy();
+    buffer.destroy();
+  }
 });
 
 for (const backend of ['webgl', 'webgpu'] as const) {
@@ -866,5 +916,105 @@ for (const backend of ['webgl', 'webgpu'] as const) {
       }
     });
     expect(checks).toBeGreaterThan(0);
+  });
+}
+
+for (const backend of ['webgl', 'webgpu']) {
+  test(`Scatterplot resolves SQL accessors without replacing source rows on ${backend}`, async ({
+    skip
+  }) => {
+    const testDevice = backend === 'webgl' ? device : await getWebGPUTestDevice();
+    if (!testDevice) {
+      skip();
+      return;
+    }
+    const table = new Table({
+      x: vectorFromArray([1, 2], new Float32()),
+      y: vectorFromArray([3, 4], new Float32()),
+      size: vectorFromArray([4, 9], new Float32()),
+      label: vectorFromArray(['Oak', 'Birch'])
+    });
+    const replacement = new Table({
+      x: vectorFromArray([5, 6], new Float32()),
+      y: vectorFromArray([7, 8], new Float32()),
+      size: vectorFromArray([1, 2], new Float32()),
+      label: vectorFromArray(['Pine', 'Maple'])
+    });
+    let checkedPendingPicking = false;
+    let firstColumns: ScatterplotLayer['state']['columns'];
+    class SQLScatterplotLayer extends ScatterplotLayer {
+      static layerName = 'SQLScatterplotLayer';
+      initializeState() {
+        this.context.sqlParser = sqlParser;
+        super.initializeState();
+      }
+    }
+    await testLayerAsync({
+      Layer: SQLScatterplotLayer,
+      device: testDevice,
+      draw: false,
+      testCases: [
+        {
+          title: 'Bind SQL position and radius expressions',
+          props: {
+            data: Promise.resolve(table),
+            getPosition: {sql: 'FLOAT64x2(x, y)'},
+            getRadius: {sql: 'FLOAT32(SQRT(size))'}
+          },
+          onAfterUpdate: async ({layer}) => {
+            if (!layer.isLoaded) {
+              return;
+            }
+            firstColumns = layer.state.columns;
+            expect(layer.getNumInstances()).toBe(2);
+            const radius = (layer.state.columns as any).prepared.columns.instanceRadius;
+            const bytes = await radius.data[0].buffer.readAsync();
+            expect(new Float32Array(bytes.buffer, bytes.byteOffset, 2)).toEqual(
+              Float32Array.of(2, 3)
+            );
+            const info = layer.getPickingInfo({
+              info: {index: 1, color: null, layer, picked: true, x: 0, y: 0, pixelRatio: 1},
+              mode: 'query',
+              sourceLayer: null
+            });
+            expect(info.object.label).toBe('Birch');
+            expect(layer.props.data).toBe(table);
+          }
+        },
+        {
+          title: 'Keep the prepared model while the replacement SQL accessor resolves',
+          updateProps: {getRadius: {sql: 'size * 2'}},
+          onAfterUpdate: async ({layer}) => {
+            expect(layer.state.columns).toBe(firstColumns);
+            expect(layer.getNumInstances()).toBe(2);
+            if (!layer.isLoaded) return;
+            const radius = (layer.state.columns as any).prepared.columns.instanceRadius;
+            const bytes = await radius.data[0].buffer.readAsync();
+            expect(new Float32Array(bytes.buffer, bytes.byteOffset, 2)).toEqual(
+              Float32Array.of(8, 18)
+            );
+          }
+        },
+        {
+          title: 'Pick from the rendered table while the replacement resolves',
+          updateProps: {data: replacement},
+          onAfterUpdate: ({layer}) => {
+            expect(layer.props.data).toBe(replacement);
+            const info = layer.getPickingInfo({
+              info: {index: 1, color: null, layer, picked: true, x: 0, y: 0, pixelRatio: 1},
+              mode: 'query',
+              sourceLayer: null
+            });
+            if (!layer.isLoaded) {
+              expect(info.object.label).toBe('Birch');
+              checkedPendingPicking = true;
+              return;
+            }
+            expect(checkedPendingPicking).toBe(true);
+            expect(info.object.label).toBe('Maple');
+          }
+        }
+      ]
+    });
   });
 }

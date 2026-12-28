@@ -73,16 +73,16 @@ type ArrayPropType<T = any[]> = BasePropType<T> & {
 };
 type AccessorPropType<T = any> = BasePropType<T> & {
   type: 'accessor';
-  /** Accept Arrow vectors in addition to constants and callbacks on opted-in accessors. */
-  arrow?: boolean;
+  /** Accept Arrow vectors. Use row mode for accessors read by existing row consumers. */
+  arrow?: boolean | 'row' | 'row-color';
+  /** Read Arrow values as rows when extensions require the attribute manager. */
+  arrowWithExtensions?: 'row' | 'row-color';
   /** Accepted constant types when the default value is a callback. */
   constantTypes?: readonly 'array'[];
 };
 type FunctionPropType<T = Function> = BasePropType<T> & {
   type: 'function';
   optional?: boolean;
-  /** @deprecated use `ignore` instead */
-  compare?: boolean;
   /** Ignore change in the prop value.
    * @default true
    */
@@ -205,9 +205,7 @@ const TYPE_DEFINITIONS = {
       return (propType.optional && !value) || typeof value === 'function';
     },
     equal(value1, value2, propType: FunctionPropType) {
-      // Backward compatibility - {compare: true} and {ignore: false} are equivalent
-      const shouldIgnore = !propType.compare && propType.ignore !== false;
-      return shouldIgnore || value1 === value2;
+      return propType.ignore !== false || value1 === value2;
     }
   },
   data: {
@@ -298,7 +296,7 @@ function parsePropType(name: string, propDef: PropTypeDef): PropType {
 
     case 'function':
       // return guessFunctionType(name, propDef);
-      return normalizePropDefinition(name, {type: 'function', value: propDef, compare: true});
+      return normalizePropDefinition(name, {type: 'function', value: propDef, ignore: false});
 
     default:
       return {name, type: 'unknown', value: propDef};

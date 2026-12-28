@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {ArrowAccessor, ArrowAccessorFunction} from '@deck.gl/core';
 import {
   Layer,
   _GPUVectorModel as GPUVectorModel,
@@ -83,19 +84,19 @@ type _SolidPolygonLayerProps<DataT> = {
   elevationScale?: number;
 
   /** Polygon geometry accessor. */
-  getPolygon?: AccessorFunction<DataT, PolygonGeometry>;
+  getPolygon?: ArrowAccessorFunction<DataT, PolygonGeometry>;
   /** Extrusion height accessor.
    * @default 1000
    */
-  getElevation?: Accessor<DataT, number>;
+  getElevation?: ArrowAccessor<DataT, number>;
   /** Fill color accessor.
    * @default [0, 0, 0, 255]
    */
-  getFillColor?: Accessor<DataT, Color>;
+  getFillColor?: ArrowAccessor<DataT, Color>;
   /** Stroke color accessor.
    * @default [0, 0, 0, 255]
    */
-  getLineColor?: Accessor<DataT, Color>;
+  getLineColor?: ArrowAccessor<DataT, Color>;
 
   /**
    * Material settings for lighting effect. Applies if `extruded: true`
@@ -122,10 +123,10 @@ const defaultProps: DefaultProps<SolidPolygonLayerProps> = {
 
   elevationScale: {type: 'number', min: 0, value: 1},
 
-  getPolygon: {type: 'accessor', value: (f: any) => f.polygon},
-  getElevation: {type: 'accessor', value: 1000},
-  getFillColor: {type: 'accessor', value: DEFAULT_COLOR},
-  getLineColor: {type: 'accessor', value: DEFAULT_COLOR},
+  getPolygon: {type: 'accessor', arrow: 'row', value: (f: any) => f.polygon},
+  getElevation: {type: 'accessor', arrow: 'row', value: 1000},
+  getFillColor: {type: 'accessor', arrow: 'row-color', value: DEFAULT_COLOR},
+  getLineColor: {type: 'accessor', arrow: 'row-color', value: DEFAULT_COLOR},
 
   material: true
 };
@@ -293,9 +294,10 @@ export default class SolidPolygonLayer<DataT = any, ExtraPropsT extends {} = {}>
     }
   }
 
-  draw({uniforms}) {
+  draw(opts) {
     const {extruded, filled, wireframe, elevationScale} = this.props;
     const {topModel, sideModel, wireframeModel, polygonTesselator} = this.state;
+    const instanceCount = Math.max(0, polygonTesselator.instanceCount - 1);
 
     const renderUniforms: SolidPolygonProps = {
       extruded: Boolean(extruded),
@@ -305,21 +307,21 @@ export default class SolidPolygonLayer<DataT = any, ExtraPropsT extends {} = {}>
 
     // Note - the order is important
     if (wireframeModel && wireframe) {
-      wireframeModel.setInstanceCount(polygonTesselator.instanceCount - 1);
+      wireframeModel.setInstanceCount(instanceCount);
       wireframeModel.shaderInputs.setProps({solidPolygon: {...renderUniforms, isWireframe: true}});
-      wireframeModel.draw(this.context.renderPass);
+      wireframeModel.draw(this.context.renderPass, this.getModelDrawOptions(wireframeModel, opts));
     }
 
     if (sideModel && filled) {
-      sideModel.setInstanceCount(polygonTesselator.instanceCount - 1);
+      sideModel.setInstanceCount(instanceCount);
       sideModel.shaderInputs.setProps({solidPolygon: renderUniforms});
-      sideModel.draw(this.context.renderPass);
+      sideModel.draw(this.context.renderPass, this.getModelDrawOptions(sideModel, opts));
     }
 
     if (topModel && filled) {
       topModel.setVertexCount(polygonTesselator.vertexCount);
       topModel.shaderInputs.setProps({solidPolygon: renderUniforms});
-      topModel.draw(this.context.renderPass);
+      topModel.draw(this.context.renderPass, this.getModelDrawOptions(topModel, opts));
     }
   }
 
@@ -403,7 +405,7 @@ export default class SolidPolygonLayer<DataT = any, ExtraPropsT extends {} = {}>
         normalize: props._normalize,
         geometryBuffer: buffers.getPolygon,
         buffers,
-        getGeometry: props.getPolygon,
+        getGeometry: props.getPolygon as AccessorFunction<DataT, PolygonGeometry>,
         transform: this.usePositionTransforms().transform?.bind(this),
         // Triangulate where the shader draws the polygon, including layer transforms.
         // CPU-preprojected positions already contain those transforms.

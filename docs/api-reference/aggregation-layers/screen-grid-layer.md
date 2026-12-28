@@ -103,7 +103,8 @@ new Deck({
 ```tsx
 import React from 'react';
 import {DeckGL} from '@deck.gl/react';
-import {ScreenGridLayer, ScreenGridLayerPickingInfo} from '@deck.gl/aggregation-layers';
+import {ScreenGridLayer} from '@deck.gl/react/aggregation-layers';
+import {ScreenGridLayerPickingInfo} from '@deck.gl/aggregation-layers';
 
 type BikeRack = {
   ADDRESS: string;
@@ -112,35 +113,37 @@ type BikeRack = {
 };
 
 function App() {
-  const layer = new ScreenGridLayer<BikeRack>({
-    id: 'ScreenGridLayer',
-    data: 'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/sf-bike-parking.json',
-
-    gpuAggregation: true,
-    cellSizePixels: 50,
-    colorRange: [
-      [0, 25, 0, 25],
-      [0, 85, 0, 85],
-      [0, 127, 0, 127],
-      [0, 170, 0, 170],
-      [0, 190, 0, 190],
-      [0, 255, 0, 255]
-    ],
-    getPosition: (d: BikeRack) => d.COORDINATES,
-    getWeight: (d: BikeRack) => d.SPACES,
-    opacity: 0.8
-  });
-
-  return <DeckGL
-    initialViewState={{
-      longitude: -122.4,
-      latitude: 37.74,
-      zoom: 11
-    }}
-    controller
-    getTooltip={({object}: ScreenGridLayerPickingInfo<BikeRack>) => object && `Count: ${object.value}`}
-    layers={[layer]}
-  />;
+  return (
+    <DeckGL
+      initialViewState={{
+        longitude: -122.4,
+        latitude: 37.74,
+        zoom: 11
+      }}
+      controller
+      getTooltip={({object}: ScreenGridLayerPickingInfo<BikeRack>) =>
+        object && `Count: ${object.value}`
+      }
+    >
+      <ScreenGridLayer<BikeRack>
+        id="ScreenGridLayer"
+        data="https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/sf-bike-parking.json"
+        gpuAggregation
+        cellSizePixels={50}
+        colorRange={[
+          [0, 25, 0, 25],
+          [0, 85, 0, 85],
+          [0, 127, 0, 127],
+          [0, 170, 0, 170],
+          [0, 190, 0, 190],
+          [0, 255, 0, 255]
+        ]}
+        getPosition={(d: BikeRack) => d.COORDINATES}
+        getWeight={(d: BikeRack) => d.SPACES}
+        opacity={0.8}
+      />
+    </DeckGL>
+  );
 }
 ```
 
@@ -198,11 +201,11 @@ new ScreenGridLayer<DataT>(...props: ScreenGridLayerProps<DataT>[]);
 To use pre-bundled scripts:
 
 ```html
-<script src="https://unpkg.com/deck.gl@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/deck.gl@^10.0.0/dist.min.js"></script>
 <!-- or -->
-<script src="https://unpkg.com/@deck.gl/core@^9.0.0/dist.min.js"></script>
-<script src="https://unpkg.com/@deck.gl/layers@^9.0.0/dist.min.js"></script>
-<script src="https://unpkg.com/@deck.gl/aggregation-layers@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/core@^10.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/layers@^10.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/aggregation-layers@^10.0.0/dist.min.js"></script>
 ```
 
 ```js
@@ -324,9 +327,7 @@ Notes:
 - The built-in WebGPU compute path accepts buffers with `STORAGE` or `COPY_SRC` usage.
 - Use positions in the view's coordinate system for custom views.
 - Borrowed columns require positions that do not need CPU preprojection.
-- The built-in compute aggregator supports [ClipExtension](../extensions/clip-extension.md)
-  and [BrushingExtension](../extensions/brushing-extension.md) with `brushingTarget: 'source'`.
-  Both require borrowed `float32x3` positions and weights whose buffers also have `VERTEX` usage.
+- See [GPU column extensions](./aggregator.md#gpu-column-extensions) for clipping, brushing, and numeric filtering.
 
 ## Source
 

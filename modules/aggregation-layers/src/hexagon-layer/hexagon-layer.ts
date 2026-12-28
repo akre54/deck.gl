@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {ArrowAccessor} from '@deck.gl/core';
 import {WebGPUHexagonAggregator} from './webgpu-hexagon-aggregator';
 import {project} from '@deck.gl/core';
 
@@ -43,7 +44,7 @@ const defaultProps: DefaultProps<HexagonLayerProps> = {
   colorDomain: null,
   colorRange: defaultColorRange,
   getColorValue: {type: 'accessor', value: null}, // default value is calculated from `getColorWeight` and `colorAggregation`
-  getColorWeight: {type: 'accessor', value: 1},
+  getColorWeight: {type: 'accessor', arrow: 'row', value: 1},
   colorAggregation: 'SUM',
   lowerPercentile: {type: 'number', min: 0, max: 100, value: 0},
   upperPercentile: {type: 'number', min: 0, max: 100, value: 100},
@@ -54,7 +55,7 @@ const defaultProps: DefaultProps<HexagonLayerProps> = {
   elevationDomain: null,
   elevationRange: [0, 1000],
   getElevationValue: {type: 'accessor', value: null}, // default value is calculated from `getElevationWeight` and `elevationAggregation`
-  getElevationWeight: {type: 'accessor', value: 1},
+  getElevationWeight: {type: 'accessor', arrow: 'row', value: 1},
   elevationAggregation: 'SUM',
   elevationScale: {type: 'number', min: 0, value: 1},
   elevationLowerPercentile: {type: 'number', min: 0, max: 100, value: 0},
@@ -65,7 +66,7 @@ const defaultProps: DefaultProps<HexagonLayerProps> = {
   // hexbin
   radius: {type: 'number', min: 1, value: 1000},
   coverage: {type: 'number', min: 0, max: 1, value: 1},
-  getPosition: {type: 'accessor', value: (x: any) => x.position},
+  getPosition: {type: 'accessor', arrow: 'row', value: (x: any) => x.position},
   hexagonAggregator: {type: 'function', optional: true, value: null},
   extruded: false,
 
@@ -206,13 +207,13 @@ type _HexagonLayerProps<DataT> = {
    * Method called to retrieve the position of each object.
    * @default object => object.position
    */
-  getPosition?: Accessor<DataT, Position>;
+  getPosition?: ArrowAccessor<DataT, Position>;
 
   /**
    * The weight of a data object used to calculate the color value for a cell.
    * @default 1
    */
-  getColorWeight?: Accessor<DataT, number>;
+  getColorWeight?: ArrowAccessor<DataT, number>;
 
   /**
    * After data objects are aggregated into cells, this accessor is called on each cell to get the value that its color is based on.
@@ -225,7 +226,7 @@ type _HexagonLayerProps<DataT> = {
    * The weight of a data object used to calculate the elevation value for a cell.
    * @default 1
    */
-  getElevationWeight?: Accessor<DataT, number>;
+  getElevationWeight?: ArrowAccessor<DataT, number>;
 
   /**
    * After data objects are aggregated into cells, this accessor is called on each cell to get the value that its elevation is based on.
@@ -505,7 +506,7 @@ export default class HexagonLayer<
   }
 
   private _updateBinOptions() {
-    const bounds = this.getBounds();
+    const bounds = this.getBinBounds();
     if (this.props.positions && !this.props.dataBounds) {
       throw new Error('GPU aggregation positions require dataBounds for world-space binning');
     }
@@ -546,7 +547,8 @@ export default class HexagonLayer<
             ? createAggregationViewport(viewport, centroid)
             : new Viewport({position: [centroid[0], centroid[1], 0], zoom: 12});
 
-      hexOriginCommon = [Math.fround(viewport.center[0]), Math.fround(viewport.center[1])];
+      // Match the origin the GPU aggregator's project module measures positions from
+      hexOriginCommon = this.getAggregationOriginCommon(viewport);
 
       binIdRange = getBinIdRange({
         dataBounds: bounds,
@@ -606,7 +608,7 @@ export default class HexagonLayer<
     }
   }
 
-  protected override updateAttributes(changedAttributes) {
+  protected override selectAggregatorForAttributes(changedAttributes) {
     // AttributeManager has populated current positions at this point. Backend selection
     // during updateState can only see the previous position bounds.
     if (
@@ -636,7 +638,6 @@ export default class HexagonLayer<
         onUpdate: this._onAggregationUpdate.bind(this)
       });
     }
-    super.updateAttributes(changedAttributes);
   }
 
   onAttributeChange(id: string) {
@@ -784,10 +785,9 @@ export default class HexagonLayer<
           bin.id as [number, number],
           this.state.radiusCommon
         );
-        if (project.isCustomProjection(this.context.viewport)) {
-          centroidCommon[0] += this.state.hexOriginCommon[0];
-          centroidCommon[1] += this.state.hexOriginCommon[1];
-        }
+        // Bin ids are relative to hexOriginCommon in every projection mode
+        centroidCommon[0] += this.state.hexOriginCommon[0];
+        centroidCommon[1] += this.state.hexOriginCommon[1];
         const viewport = this.context.viewport;
         let position: [number, number] | null = null;
         try {

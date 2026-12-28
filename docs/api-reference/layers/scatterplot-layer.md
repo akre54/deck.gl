@@ -96,7 +96,7 @@ new Deck({
 ```tsx
 import React from 'react';
 import {DeckGL} from '@deck.gl/react';
-import {ScatterplotLayer} from '@deck.gl/layers';
+import {ScatterplotLayer} from '@deck.gl/react/layers';
 import type {PickingInfo} from '@deck.gl/core';
 
 type BartStation = {
@@ -107,30 +107,30 @@ type BartStation = {
 };
 
 function App() {
-  const layer = new ScatterplotLayer<BartStation>({
-    id: 'ScatterplotLayer',
-    data: 'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/bart-stations.json',
-    
-    stroked: true,
-    getPosition: (d: BartStation) => d.coordinates,
-    getRadius: (d: BartStation) => Math.sqrt(d.exits),
-    getFillColor: [255, 140, 0],
-    getLineColor: [0, 0, 0],
-    getLineWidth: 10,
-    radiusScale: 6,
-    pickable: true
-  });
-
-  return <DeckGL
-    initialViewState={{
-      longitude: -122.4,
-      latitude: 37.74,
-      zoom: 11
-    }}
-    controller
-    getTooltip={({object}: PickingInfo<BartStation>) => object && object.name}
-    layers={[layer]}
-  />;
+  return (
+    <DeckGL
+      initialViewState={{
+        longitude: -122.4,
+        latitude: 37.74,
+        zoom: 11
+      }}
+      controller
+      getTooltip={({object}: PickingInfo<BartStation>) => object && object.name}
+    >
+      <ScatterplotLayer<BartStation>
+        id="ScatterplotLayer"
+        data="https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/bart-stations.json"
+        stroked
+        getPosition={(d: BartStation) => d.coordinates}
+        getRadius={(d: BartStation) => Math.sqrt(d.exits)}
+        getFillColor={[255, 140, 0]}
+        getLineColor={[0, 0, 0]}
+        getLineWidth={10}
+        radiusScale={6}
+        pickable
+      />
+    </DeckGL>
+  );
 }
 ```
 
@@ -179,10 +179,10 @@ new ScatterplotLayer<DataT>(...props: ScatterplotLayerProps<DataT>[]);
 To use pre-bundled scripts:
 
 ```html
-<script src="https://unpkg.com/deck.gl@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/deck.gl@^10.0.0/dist.min.js"></script>
 <!-- or -->
-<script src="https://unpkg.com/@deck.gl/core@^9.0.0/dist.min.js"></script>
-<script src="https://unpkg.com/@deck.gl/layers@^9.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/core@^10.0.0/dist.min.js"></script>
+<script src="https://unpkg.com/@deck.gl/layers@^10.0.0/dist.min.js"></script>
 ```
 
 ```js
@@ -270,7 +270,7 @@ If `true`, circles are rendered with smoothed edges. If `false`, circles are ren
 
 ### Data Accessors
 
-Arrow inputs follow the shared [column requirements and limitations](../../developer-guide/using-with-arrow.md#limitations).
+Arrow inputs follow the shared [column requirements and limitations](../../developer-guide/using-with-arrow.md#limitations). When extensions are active, Arrow and SQL accessors use the same row-based attribute path as callbacks. If you supply Arrow columns without data rows, the column length supplies the instance count and callbacks can use the row index.
 
 #### `getPosition` (constant | Accessor | arrow.Vector, optional) ![transition-enabled](https://img.shields.io/badge/transition-enabled-green.svg?style=flat-square") {#getposition}
 
@@ -342,8 +342,6 @@ The width of the outline of each object, in units specified by `lineWidthUnits` 
 * If a function is provided, it is called on each object to retrieve its outline width.
 
 An Arrow vector supplies one value per object. See [scalar columns](../../developer-guide/using-with-arrow.md#scalars) for requirements.
-
-The default value comes from `strokeWidth` when supplied.
 
 
 #### `getPixelOffset` ([Accessor&lt;number[2]&gt;](../../developer-guide/using-layers.md#accessors), optional) ![transition-enabled](https://img.shields.io/badge/transition-enabled-green.svg?style=flat-square") {#getpixeloffset}

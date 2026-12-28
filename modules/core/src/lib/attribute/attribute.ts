@@ -19,12 +19,7 @@ import {bufferLayoutEqual} from './gl-utils';
 import {normalizeTransitionSettings, TransitionSettings} from './transition-settings';
 import {Buffer, getTypedArrayFromDataType} from '@luma.gl/core';
 import type {Device, BufferLayout} from '@luma.gl/core';
-import {
-  GPUConstant,
-  GPUVector,
-  getGPUVectorData,
-  getGPUVectorFormatInfo
-} from '@luma.gl/graph/gpu-data';
+import {GPUConstant, GPUVector, getGPUVectorData, getGPUVectorFormatInfo} from '@luma.gl/graph/api';
 
 import type {NumericArray, TypedArray} from '../../types/types';
 
@@ -61,6 +56,8 @@ export type AttributeOptions = DataColumnOptions<{
   transition?: boolean | Partial<TransitionSettings>;
   stepMode?: 'vertex' | 'instance' | 'dynamic';
   noAlloc?: boolean;
+  /** @internal Extra scalar values to upload when a finite update reaches the last instance. */
+  endPadding?: number;
   /**
    * @internal
    * WebGPU-only hint to publish compatible CPU-backed attributes through one shared vertex
@@ -246,7 +243,7 @@ export default class Attribute extends DataColumn<AttributeOptions, AttributeInt
 
     const {
       state: {updateRanges},
-      settings: {update, noAlloc}
+      settings: {update, noAlloc, endPadding}
     } = this;
 
     let updated = true;
@@ -279,12 +276,15 @@ export default class Attribute extends DataColumn<AttributeOptions, AttributeInt
       } else {
         for (const [startRow, endRow] of updateRanges) {
           const startOffset = Number.isFinite(startRow) ? this.getVertexOffset(startRow) : 0;
-          const endOffset = Number.isFinite(endRow)
+          let endOffset = Number.isFinite(endRow)
             ? this.getVertexOffset(endRow)
             : noAlloc || !Number.isFinite(numInstances)
               ? this.value.length
               : numInstances * this.size;
 
+          if (endPadding && endOffset === numInstances * this.size) {
+            endOffset = Math.min(endOffset + endPadding, this.value.length);
+          }
           super.updateSubBuffer({startOffset, endOffset});
         }
       }
@@ -647,7 +647,7 @@ export default class Attribute extends DataColumn<AttributeOptions, AttributeInt
       /** Whether this row contains plain-array colors to pack. */
       const normalizeRow = normalizeColor && Array.isArray(objectValue);
       /** Whether the row starts with a typed per-vertex color. */
-      const nestedColor = normalizeRow && startIndices && ArrayBuffer.isView(objectValue[0]);
+      const nestedColor = startIndices && ArrayBuffer.isView(objectValue?.[0]);
       /** Whether the row contains flat per-vertex color channels. */
       const flatColors = normalizeRow && startIndices && objectValue.length > 4;
       if (
@@ -680,7 +680,11 @@ export default class Attribute extends DataColumn<AttributeOptions, AttributeInt
           for (let offset = 0; offset < objectValue.length; offset += size) {
             packNormalizedColor(objectValue, value as TypedArray, i + offset, size, offset);
           }
-        } else if (objectValue && objectValue.length > size) {
+        } else if (
+          objectValue &&
+          objectValue.length > size &&
+          !(size === 3 && objectValue instanceof Uint8ClampedArray && objectValue.length === 4)
+        ) {
           (value as TypedArray).set(objectValue, i);
         } else {
           attribute._normalizeValue(objectValue, objectInfo.target, 0);
