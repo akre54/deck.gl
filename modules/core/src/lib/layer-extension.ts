@@ -7,6 +7,24 @@ import type Layer from './layer';
 import type CompositeLayer from './composite-layer';
 import type {UpdateParameters} from './layer';
 import type {LayerContext} from './layer-manager';
+import type {Table} from 'apache-arrow';
+import type {SQLParameters} from '@math.gl/sql/parser';
+
+/**
+ * Experimental. A layer `query` that an extension runs in place of the CPU executor.
+ * The layer keeps `source` as its data and owns the result.
+ */
+export type LayerQueryResult = {
+  /** The unfiltered table the result is aligned to. */
+  readonly source: Table;
+  /**
+   * Applies new placeholder values without preparing the query again. Returns false when the
+   * result cannot represent a value, which sends the query back through preparation.
+   */
+  setParameters(parameters: SQLParameters): boolean;
+  /** Releases resources owned by the result. */
+  destroy(): void;
+};
 
 export default abstract class LayerExtension<OptionsT = unknown> {
   static defaultProps = {};
@@ -36,6 +54,18 @@ export default abstract class LayerExtension<OptionsT = unknown> {
 
   /** Only called if attached to a primitive layer */
   getShaders(this: Layer, extension: this): any {
+    return null;
+  }
+
+  /**
+   * Experimental. Offers an extension the layer's `query` once its Arrow table has loaded.
+   * Resolve to null to leave the query to the CPU executor.
+   */
+  prepareQuery(
+    this: Layer,
+    input: {source: Table; query: string; parameters: SQLParameters},
+    extension: this
+  ): Promise<LayerQueryResult | null> | null {
     return null;
   }
 

@@ -86,6 +86,7 @@ export {default as OrthographicController} from './controllers/orthographic-cont
 
 // Extensions interface
 export {default as LayerExtension} from './lib/layer-extension';
+export type {LayerQueryResult} from './lib/layer-extension';
 
 // Transitions
 export {TRANSITION_EVENTS} from './controllers/transition-manager';

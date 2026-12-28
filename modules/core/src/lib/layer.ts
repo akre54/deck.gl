@@ -128,6 +128,7 @@ const defaultProps: DefaultProps<LayerProps> = {
     optional: true
   },
   query: null,
+  reactiveQueryParameters: {type: 'object', value: null, optional: true, compare: 1},
   sqlFunctions: {type: 'array', value: [], compare: true},
   dataTransform: {type: 'function', value: null, optional: true},
   _dataLoadOptions: 'auto',

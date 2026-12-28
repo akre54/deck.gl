@@ -5,7 +5,7 @@
 import {expect, test, vi} from 'vitest';
 import {CSVLoader} from '@loaders.gl/tables/csv';
 import {NullDevice} from '@luma.gl/core/test-utils';
-import {LayerManager, Viewport} from '@deck.gl/core';
+import {LayerExtension, LayerManager, Viewport, type LayerQueryResult} from '@deck.gl/core';
 import {tableFromArrays} from 'apache-arrow';
 import Layer from '../../../../modules/core/src/lib/layer';
 import LayerState from '../../../../modules/core/src/lib/layer-state';
@@ -170,4 +170,74 @@ test('URL queries use a custom fetch and refresh when it changes', async () => {
   state.setAsyncProps(makeLayer(replacement).props);
   await vi.waitFor(() => expect(state.getAsyncProp('data').get(0)?.value).toBe(3));
   expect(replacement).toHaveBeenCalledOnce();
+});
+
+test('a query reruns on the CPU when a parameter it uses changes', async () => {
+  const data = tableFromArrays({value: [1, 2, 3]});
+  const makeLayer = (minimum: number) => {
+    const layer = new QueryLayer({
+      data,
+      query: 'SELECT * FROM data WHERE value >= :minimum',
+      reactiveQueryParameters: {minimum}
+    });
+    Object.assign(layer, {context: {}});
+    return layer;
+  };
+  const first = makeLayer(2);
+  const state = new LayerState({attributeManager: null, layer: first});
+  const values = () => Array.from(state.getAsyncProp('data').getChild('value'));
+  state.setAsyncProps(first.props);
+  await vi.waitFor(() => expect(values()).toEqual([2, 3]));
+
+  const result = state.getAsyncProp('data');
+  state.setAsyncProps(makeLayer(2).props);
+  expect(state.isAsyncPropLoading('data'), 'equal values do not rerun the query').toBe(false);
+  expect(state.getAsyncProp('data')).toBe(result);
+
+  state.setAsyncProps(makeLayer(3).props);
+  await vi.waitFor(() => expect(values()).toEqual([3]));
+});
+
+test('extension queries are superseded, replaced and released with the layer', async () => {
+  const data = tableFromArrays({value: [1, 2, 3]});
+  const results: {sql: string; destroy: ReturnType<typeof vi.fn>; finish: () => void}[] = [];
+  class QueryExtension extends LayerExtension {
+    prepareQuery({source, query}: any) {
+      const gate = Promise.withResolvers<LayerQueryResult>();
+      const destroy = vi.fn();
+      const result = {source, setParameters: () => true, destroy};
+      results.push({sql: query, destroy, finish: () => gate.resolve(result)});
+      return gate.promise;
+    }
+  }
+  const extensions = [new QueryExtension()];
+  const makeLayer = (query: string) => {
+    const layer = new QueryLayer({data, query, extensions});
+    Object.assign(layer, {context: {}});
+    return layer;
+  };
+  const first = makeLayer('SELECT * FROM data WHERE value > 1');
+  const state = new LayerState({attributeManager: null, layer: first});
+  state.setAsyncProps(first.props);
+  await vi.waitFor(() => expect(results).toHaveLength(1));
+  state.setAsyncProps(makeLayer('SELECT * FROM data WHERE value > 2').props);
+  await vi.waitFor(() => expect(results).toHaveLength(2));
+
+  results[1].finish();
+  await vi.waitFor(() => expect(state.extensionQuery?.destroy).toBe(results[1].destroy));
+  expect(state.getAsyncProp('data'), 'the layer keeps the source table').toBe(data);
+  results[0].finish();
+  await vi.waitFor(() => expect(results[0].destroy).toHaveBeenCalledOnce());
+  expect(state.extensionQuery?.destroy).toBe(results[1].destroy);
+
+  state.setAsyncProps(makeLayer('SELECT * FROM data WHERE value > 0').props);
+  await vi.waitFor(() => expect(results).toHaveLength(3));
+  results[2].finish();
+  await vi.waitFor(() => expect(state.extensionQuery?.destroy).toBe(results[2].destroy));
+  expect(results[1].destroy, 'kept until the next layer update').not.toHaveBeenCalled();
+  state.resetOldProps();
+  expect(results[1].destroy).toHaveBeenCalledOnce();
+
+  state.finalize();
+  expect(results[2].destroy).toHaveBeenCalledOnce();
 });

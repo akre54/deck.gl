@@ -13,7 +13,10 @@ import {unwrapLoaderArrowResult} from '../utils/loader-utils';
 
 import Layer from './layer';
 import type {Table, Vector} from 'apache-arrow';
+import type {SQLParameters} from '@math.gl/sql/parser';
 import type {SQLFunctions, SQLParser} from '../types/layer-props';
+import type {LayerQueryResult} from './layer-extension';
+import {deepEqual} from '../utils/deep-equal';
 import type AttributeManager from './attribute/attribute-manager';
 import type Viewport from '../viewports/viewport';
 import type {PickingInfo} from './picking/pick-info';
@@ -49,6 +52,16 @@ export default class LayerState<LayerT extends Layer> extends ComponentState<Lay
     /** Resolved scales for the colors currently applied to the layer. */
     scales?: Readonly<Record<string, ResolvedScale>>;
   };
+  /** Query run by an extension for the current data. Null when the CPU executor produced the data. */
+  extensionQuery: LayerQueryResult | null = null;
+  /** Prepared for a data value that has not been published yet. */
+  private pendingExtensionQuery: LayerQueryResult | null = null;
+  /** Replaced results that the models still bind until the next layer update. */
+  private retiredExtensionQueries: LayerQueryResult[] = [];
+  /** Identifies the latest data request, so superseded preparations release their resources. */
+  private dataRequestVersion = 0;
+  /** Placeholder values used by the current data request. */
+  private queryParameters: SQLParameters = {};
   /** Options and parser used by the current data request. */
   private dataRequest?: {
     query?: string | null;
@@ -162,9 +175,69 @@ export default class LayerState<LayerT extends Layer> extends ComponentState<Lay
             options: isURL ? layer.getLoadOptions() : undefined
           }
         : undefined;
-    const changed = !compareLoaderOptions(this.dataRequest, request);
+    let changed = !compareLoaderOptions(this.dataRequest, request);
     this.dataRequest = request;
+    const parameters = (query && layer?.props.reactiveQueryParameters) || {};
+    if (!deepEqual(parameters, this.queryParameters, 1)) {
+      this.queryParameters = parameters;
+      if (this.extensionQuery && !changed && !this.isAsyncPropLoading('data')) {
+        changed = !this.extensionQuery.setParameters(parameters);
+        layer?.setNeedsRedraw();
+      } else {
+        changed = true;
+      }
+    }
     return changed;
+  }
+
+  /** Releases the extension query along with the layer. */
+  finalize(): void {
+    this.dataRequestVersion++;
+    this.extensionQuery?.destroy();
+    this.pendingExtensionQuery?.destroy();
+    this.extensionQuery = this.pendingExtensionQuery = null;
+    super.finalize();
+  }
+
+  /** Ends an update interval. The models have bound the current result by now. */
+  resetOldProps(): void {
+    super.resetOldProps();
+    // The base constructor calls this before the field is initialized.
+    for (const query of this.retiredExtensionQueries ?? []) query.destroy();
+    this.retiredExtensionQueries = [];
+  }
+
+  /** Offers the query to the layer's extensions. Returns false when the CPU has to run it. */
+  private async prepareExtensionQuery(data: unknown, query: string): Promise<boolean> {
+    const {layer, dataRequestVersion: version} = this;
+    const source = unwrapLoaderArrowResult(data);
+    // `dataTransform` could reorder or drop rows, which would misalign a row mask.
+    if (!layer || layer.props.dataTransform || !isArrowTable(source)) {
+      return false;
+    }
+    for (const extension of layer.props.extensions) {
+      const result = await extension.prepareQuery.call(
+        layer,
+        {source, query, parameters: this.queryParameters},
+        extension
+      );
+      if (result && version !== this.dataRequestVersion) {
+        result.destroy();
+        return true;
+      }
+      if (result) {
+        this.pendingExtensionQuery = result;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Counts a new data request and drops a preparation it supersedes. */
+  private beginDataRequest(): void {
+    this.dataRequestVersion++;
+    this.pendingExtensionQuery?.destroy();
+    this.pendingExtensionQuery = null;
   }
 
   /** Unwraps loader results before a layer sees its resolved data. */
@@ -243,13 +316,21 @@ export default class LayerState<LayerT extends Layer> extends ComponentState<Lay
   /** Evaluates SQL against the original input before resolving the data prop. */
   protected _prepareAsyncInput(propName: string, value: unknown): unknown {
     const request = propName === 'data' ? this.dataRequest : undefined;
+    if (propName === 'data') {
+      this.beginDataRequest();
+    }
     if (!request?.query) {
       return value;
     }
     const {query, parser} = request;
+    const parameters = this.queryParameters;
     return Promise.resolve(value).then(async data => {
+      // A custom parser owns its grammar, so its queries stay on the CPU.
+      if (!parser && (await this.prepareExtensionQuery(data, query))) {
+        return data;
+      }
       const {queryLayerData} = await import('../arrow/data-query');
-      return queryLayerData(data, query, undefined, undefined, parser);
+      return queryLayerData(data, query, undefined, undefined, parser, parameters);
     });
   }
 
@@ -264,8 +345,10 @@ export default class LayerState<LayerT extends Layer> extends ComponentState<Lay
         return this._prepareAsyncInput(propName, fetch(url, {propName, layer}));
       }
       const {query} = request;
+      const parameters = this.queryParameters;
+      this.beginDataRequest();
       return import('../arrow/data-query').then(({queryLayerData}) =>
-        queryLayerData(url, query, request.loaders, request.options, request.parser)
+        queryLayerData(url, query, request.loaders, request.options, request.parser, parameters)
       );
     }
     if (fetch) {
@@ -275,6 +358,18 @@ export default class LayerState<LayerT extends Layer> extends ComponentState<Lay
   }
 
   protected _onResolve(propName: string, value: any) {
+    if (propName === 'data') {
+      // The previous result stays bound until the data it was replaced with is published.
+      const previous = this.extensionQuery;
+      this.extensionQuery = this.pendingExtensionQuery;
+      this.pendingExtensionQuery = null;
+      if (previous !== this.extensionQuery) {
+        if (previous) this.retiredExtensionQueries.push(previous);
+        // A new query over the same table leaves `data` unchanged, so request the update here.
+        this.layer?.setChangeFlags({propsChanged: 'query result changed'});
+        this.layer?.setNeedsUpdate();
+      }
+    }
     const layer = this.layer;
     if (layer) {
       const onDataLoad = layer.props.onDataLoad;

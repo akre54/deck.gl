@@ -61,7 +61,8 @@
     "@luma.gl/shaders": "~10.0.7",
     "@math.gl/core": "~5.0.6",
     "@math.gl/earth": "~5.0.6",
-    "@math.gl/geospatial": "~5.0.6"
+    "@math.gl/geospatial": "~5.0.6",
+    "@math.gl/sql": "~5.0.6"
   },
   "peerDependencies": {
     "apache-arrow": ">=17.0.0"

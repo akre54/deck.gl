@@ -6,6 +6,8 @@ export {
   FilteredScatterplotLayer,
   type FilteredScatterplotLayerProps
 } from './filtered-scatterplot-layer/filtered-scatterplot-layer';
+export {GPUQueryExtension, getGPURowQuery} from './gpu-query-extension/gpu-query-extension';
+export type {GPURowQuery} from './gpu-query-extension/gpu-row-query';
 export {GPUScatterplotLayer, type GPUScatterplotLayerProps} from './gpu-scatterplot-layer';
 export {GPUIconLayer, type GPUIconLayerProps} from './gpu-icon-layer';
 export type {GPUVectorLayerPickingInfo} from './gpu-vector-layer-utils';
